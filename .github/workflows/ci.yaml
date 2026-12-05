@@ -4,6 +4,9 @@ on:
   push:
     paths:
       - src/**
+      - Dockerfile
+      - requirements.txt
+      - .github/workflows/ci.yaml
     branches:
       - main 
 
@@ -17,8 +20,13 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
+      - name: Set short image tag
+        id: image_tag
+        shell: bash
+        run: echo "tag=${GITHUB_SHA::6}" >> "$GITHUB_OUTPUT"
+
       - name: Build and push
         uses: docker/build-push-action@v6
         with:
           push: true
-          tags: aravindepic/python-app:${GITHUB_SHA::6}
+          tags: aravindepic/python-app:${{ github.sha }}
