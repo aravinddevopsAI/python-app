@@ -9,7 +9,8 @@ on:
 
 jobs:
   docker:
-    runs-on: python-app
+    # runs-on: python-app
+    runs-on: ubuntu-latest
     steps:
       - name: Shorten commit id
         shell: bash
