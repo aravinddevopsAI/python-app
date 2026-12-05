@@ -115,6 +115,80 @@ The course uses the older kind port-mapping approach. Follow its matching [histo
 
 - If Windows Application Control blocks `helm.exe`, the executable may be present but prohibited from running. Use an administrator-approved installation or policy; do not try to bypass the control.
 
+## Actions Runner Controller (ARC)
+
+### Controller Pod stuck in `ContainerCreating`
+
+- Inspect the Pod events and required Secrets:
+
+  ```bash
+  kubectl describe pod <controller-pod> -n actions-runner-system
+  kubectl get secrets,certificates -n actions-runner-system
+  ```
+
+- `FailedMount` for the `controller-manager` Secret means the controller's GitHub authentication Secret is missing. For the legacy repository-level setup, create a GitHub PAT classic with the `repo` scope and enter it without echoing it or saving it in the repository. In Git Bash:
+
+  ```bash
+  read -s -p "GitHub PAT: " GITHUB_TOKEN
+  echo
+  kubectl create secret generic controller-manager \
+    -n actions-runner-system \
+    --from-literal=github_token="$GITHUB_TOKEN"
+  unset GITHUB_TOKEN
+  ```
+
+- If `webhook-server-cert` is missing, check the `serving-cert` Certificate and cert-manager events. Wait for cert-manager to issue the certificate and create its target Secret. An empty Issuer DN `BadConfig` warning is not by itself a failure if the certificate is subsequently issued.
+
+- Verify the Secret mounts have recovered and both controller containers are ready:
+
+  ```bash
+  kubectl get pods -n actions-runner-system
+  kubectl get events -n actions-runner-system --sort-by=.lastTimestamp
+  ```
+
+  In this setup, creating the missing `controller-manager` Secret and allowing the webhook certificate Secret to become available resolved the mount failures; the controller Pod reached `2/2 Running`.
+
+### Legacy RunnerDeployment webhook panic during scale-set migration
+
+- The legacy `RunnerDeployment` objects were accepted, but creation of their Pods failed with a nil-pointer panic in `PodRunnerTokenInjector.Handle` (`pod_runner_token_injector.go:37`). This is an ARC webhook/controller failure, not a defect in the repository field in `runnerdeployment.yaml`.
+- During migration to runner scale sets, check for leftover legacy resources:
+
+  ```bash
+  kubectl get runnerdeployments,runners -A
+  ```
+
+- The old `mutating-webhook-configuration` included `mutate-runner-pod.webhook.actions.summerwind.dev`, which intercepted Pod creates and returned a denial after the panic. Its `failurePolicy: Ignore` did not override the webhook's explicit denial. After confirming legacy RunnerDeployment resources are no longer in use, remove only that legacy mutating configuration:
+
+  ```bash
+  kubectl delete mutatingwebhookconfiguration mutating-webhook-configuration
+  ```
+
+  Do not remove it while the cluster still depends on legacy RunnerDeployment resources.
+
+### Scale-set Helm release deployed but no runner Pods
+
+- The `gha-runner-scale-set` chart creates the `AutoscalingRunnerSet`; it does not install the controller that reconciles it. Install both charts at matching versions. In this setup both charts use `0.15.1`:
+
+  ```bash
+  helm upgrade --install arc \
+    oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set-controller \
+    --version 0.15.1 \
+    --namespace arc-system \
+    --create-namespace
+  ```
+
+- The runner-set release must reference the controller's actual ServiceAccount. With Helm release `arc`, namespace `arc-system`, the ServiceAccount is `arc-gha-rs-controller`. The runner chart release is in `arc-runners`.
+- `helm status` showing `deployed` confirms only that Helm installed the release. Verify controller rollout, scale-set status, Pod events, and logs:
+
+  ```bash
+  kubectl rollout status deployment/arc-gha-rs-controller -n arc-system
+  kubectl get autoscalingrunnersets,pods -n arc-runners
+  kubectl get events -n arc-runners --sort-by=.lastTimestamp
+  kubectl logs deployment/arc-gha-rs-controller -n arc-system --tail=100
+  ```
+
+- In this setup the controller initially could not start because the legacy mutating webhook denied its Pod. Removing the old legacy mutating configuration allowed the scale-set controller to roll out. It created the GitHub scale set and an `EphemeralRunnerSet`. The runner Pod is now `1/1 Running`; its `EphemeralRunner` has `RunnerID 2` and phase `Pending`, which is the expected waiting-for-a-job (idle) state. The repository's GitHub UI status has not been separately checked.
+
 ## Argo CD
 
 ### Invalid chart spec or stale Git revision

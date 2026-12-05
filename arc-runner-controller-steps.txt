@@ -1,0 +1,293 @@
+ACTIONS RUNNER CONTROLLER (ARC) - KUBERNETES RUNNER SETUP
+
+Purpose
+-------
+This guide explains the ARC setup used for the python-app repository, what
+each component does, the Kubernetes resources and Helm charts involved, and
+the troubleshooting performed.
+
+Current approach: ARC runner scale sets
+----------------------------------------
+The final approach uses GitHub's ARC runner scale-set mode. It is different
+from the legacy RunnerDeployment approach in the course's older guide. Do not
+mix the two approaches.
+
+The workspace file k8s/runnerdeployment.yaml is a legacy resource using
+actions.summerwind.dev/v1alpha1. It is not used by the final scale-set setup.
+The scale-set Helm chart creates an AutoscalingRunnerSet resource instead.
+
+What the components mean
+------------------------
+GitHub Actions
+  GitHub queues workflow jobs. The workflow selects a runner scale set by
+  using its configured name in runs-on.
+
+Kubernetes
+  Kubernetes schedules and runs the ARC controller, listener, and runner
+  Pods. The cluster used here is the local kind-kind cluster.
+
+ARC controller
+  The controller watches ARC custom resources, talks to GitHub, and creates
+  or removes listeners and ephemeral runner Pods. It is an operator, not a
+  runner itself.
+
+Runner scale set
+  A scale set connects a GitHub repository or organization to Kubernetes
+  runners. The listener observes queued jobs, and ARC creates runner Pods as
+  needed. Runner Pods are temporary and are removed after jobs finish.
+
+Manifest
+  A Kubernetes manifest is a YAML file describing resources. kubectl apply
+  submits those resources to Kubernetes. The legacy runnerdeployment.yaml is
+  a manifest, but it does not define the current scale set.
+
+Helm chart and release
+  A Helm chart is a packaged set of Kubernetes templates. Helm renders the
+  templates using values and installs or upgrades the resulting resources.
+  A release is one installed instance of a chart.
+
+Custom resource and CRD
+  A CustomResourceDefinition (CRD) adds a Kubernetes API kind. The
+  AutoscalingRunnerSet is a custom resource created from the ARC CRD. The
+  runner scale-set Helm chart creates that resource for this setup.
+
+Cluster and namespaces used
+---------------------------
+Context: kind-kind
+Kubernetes server: v1.37.0
+Kubernetes client: v1.36.1
+
+actions-runner-system
+  The initial legacy controller and its GitHub authentication Secret were
+  installed here.
+
+arc-system
+  The ARC scale-set controller Helm release named arc is installed here.
+  Its ServiceAccount is arc-gha-rs-controller.
+
+arc-runners
+  The scale-set Helm release and its runner Pods are installed here. The
+  GitHub authentication Secret is named runner-auth.
+
+GitHub authentication and secret safety
+---------------------------------------
+The repository-level setup uses a GitHub Personal Access Token with the
+permissions required by the repository and ARC. Do not put the token in this
+file, a manifest, workflow YAML, shell history, or a Git commit.
+
+Create the secret in the same namespace as the scale-set release. In Git Bash,
+the token is entered without being echoed:
+
+   read -s -p "GitHub PAT: " GITHUB_TOKEN
+   echo
+   kubectl create secret generic runner-auth \
+     -n arc-runners \
+     --from-literal=github_token="$GITHUB_TOKEN"
+   unset GITHUB_TOKEN
+
+For this chart, githubConfigSecret refers to the Kubernetes Secret name
+runner-auth. The secret data key is github_token.
+
+Steps followed
+--------------
+
+Step 1: Confirm the cluster context
+-----------------------------------
+Before applying resources, check the selected Kubernetes context and node:
+
+   kubectl config current-context
+   kubectl get nodes
+   kubectl version
+
+The context was kind-kind. Commands with a namespace must use the exact
+namespace name. The correct legacy namespace was actions-runner-system; the
+misspelled action-runner-system does not exist.
+
+Step 2: Initial legacy ARC installation and diagnosis
+-----------------------------------------------------
+The first attempt applied a remote controller YAML manifest directly. It was
+not a file in this repository:
+
+   kubectl apply -f https://github.com/summerwind/actions-runner-controller/releases/latest/download/actions-runner-controller.yaml
+
+This manifest installed controller resources and legacy webhook
+configurations into the cluster. It is separate from the repository file
+k8s/runnerdeployment.yaml. The initial install needed cert-manager for its
+webhook certificate. The controller Pod first could not mount the
+controller-manager Secret and webhook-server-cert Secret. The
+controller-manager Secret was created with GitHub authentication, and
+cert-manager issued the webhook certificate. The empty Issuer DN BadConfig
+warning was nonfatal because certificate issuance succeeded.
+
+The repository file k8s/runnerdeployment.yaml contained:
+
+   apiVersion: actions.summerwind.dev/v1alpha1
+   kind: RunnerDeployment
+   metadata:
+     name: self-hosted-runners
+   spec:
+     replicas: 1
+     template:
+       spec:
+         repository: aravinddevopsAI/python-app
+
+This is a legacy custom-resource manifest. apiVersion selects the legacy ARC
+API; kind says to create a RunnerDeployment; metadata.name identifies the
+resource; spec.replicas requests one runner; and repository tells ARC which
+GitHub repository should own that runner. It was applied with
+kubectl apply -f runnerdeployment.yaml -n actions-runner-system. An earlier
+attempt used the misspelled namespace action-runner-system and failed because
+that namespace did not exist.
+
+The legacy RunnerDeployment then caused the mutate-runner-pod webhook to
+panic in PodRunnerTokenInjector.Handle with a nil pointer. The log identified
+pod_runner_token_injector.go:37. This was an ARC webhook/controller problem,
+not a syntax error in the repository name or runnerdeployment.yaml.
+
+Step 3: Stop using the legacy RunnerDeployment resources
+--------------------------------------------------------
+The legacy RunnerDeployment was present in both default and
+actions-runner-system during troubleshooting. The old runner resources were
+removed as part of switching to scale-set mode. Check for any remaining
+legacy objects with:
+
+   kubectl get runnerdeployments,runners -A
+
+The old MutatingWebhookConfiguration named mutating-webhook-configuration
+intercepted Pod creation. Despite its failurePolicy being Ignore, the webhook
+returned an explicit denial after panicking. Since the legacy runner resources
+were no longer being used, this specific legacy mutating configuration was
+removed:
+
+   kubectl delete mutatingwebhookconfiguration mutating-webhook-configuration
+
+Do not delete this configuration if a cluster still depends on legacy
+RunnerDeployment resources. The final scale-set setup does not use it.
+
+Step 4: Install the scale-set controller with Helm
+--------------------------------------------------
+The scale-set controller and the runner scale-set are separate charts. The
+runner chart alone creates the AutoscalingRunnerSet resource; it does not
+install the controller that reconciles it.
+
+Install the scale-set controller chart, version 0.15.1, in arc-system:
+
+   helm upgrade --install arc \
+     oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set-controller \
+     --version 0.15.1 \
+     --namespace arc-system \
+     --create-namespace
+
+This release creates the scale-set controller Deployment, permissions, and
+ServiceAccount. With release name arc, the ServiceAccount is
+arc-gha-rs-controller.
+
+Check the controller before installing or upgrading the runner set:
+
+   kubectl get pods,deployments,serviceaccounts -n arc-system
+   kubectl rollout status deployment/arc-gha-rs-controller -n arc-system
+
+The rollout must complete successfully.
+
+Step 5: Install the repository runner scale set
+-----------------------------------------------
+The runner scale-set chart is version 0.15.1, matching the controller chart.
+It is installed as the Helm release python-app-runner-set in arc-runners.
+It references the PAT Secret runner-auth and the controller ServiceAccount:
+
+   helm upgrade --install python-app-runner-set \
+     oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set \
+     --version 0.15.1 \
+     --namespace arc-runners \
+     --create-namespace \
+     --set githubConfigUrl="https://github.com/aravinddevopsAI/python-app" \
+     --set githubConfigSecret=runner-auth \
+     --set runnerScaleSetName=python-app \
+     --set minRunners=1 \
+     --set maxRunners=1 \
+     --set controllerServiceAccount.namespace=arc-system \
+     --set controllerServiceAccount.name=arc-gha-rs-controller
+
+minRunners=1 keeps one idle runner available. maxRunners=1 caps this scale set
+at one runner. The scale-set name is python-app.
+
+The chart creates an AutoscalingRunnerSet custom resource. The scale-set
+controller reconciles it, creates an ephemeral runner set, and starts a
+runner Pod. Helm reporting STATUS: deployed only means that Helm accepted the
+release; it does not mean the runner Pod is Ready.
+
+Step 6: Verify the controller, scale set, and runner
+----------------------------------------------------
+Check the scale-set controller:
+
+   kubectl get pods -n arc-system
+   kubectl logs deployment/arc-gha-rs-controller -n arc-system --tail=100
+
+Check the custom resource and runner Pod:
+
+   kubectl get autoscalingrunnersets -n arc-runners
+   kubectl describe autoscalingrunnerset python-app -n arc-runners
+   kubectl get pods -n arc-runners -w
+   kubectl get events -n arc-runners --sort-by=.lastTimestamp
+
+Expected progress is an AutoscalingRunnerSet with Phase Running, followed by
+a runner Pod becoming Ready. Then confirm that python-app appears Online in
+the repository's GitHub Settings under Actions > Runners.
+
+Status at the time this file was updated
+----------------------------------------
+The scale-set controller rollout succeeded. The controller logs showed that
+it created/reused the GitHub runner scale set and created an EphemeralRunnerSet
+with Phase Running. The runner Pod python-app-runner-njwj6 is now 1/1 Running.
+Its EphemeralRunner resource has RunnerID 2 and Phase Pending. In this ARC
+version, Pending means the runner is created and waiting for a job; this is the
+expected idle state. The repository's GitHub UI status has not been separately
+checked.
+
+Step 7: Use the scale set in a workflow
+---------------------------------------
+The workflow must use the scale-set name as its runs-on value:
+
+   jobs:
+     test:
+       runs-on: python-app
+       steps:
+         - run: echo "ARC scale-set runner is working"
+
+Test with a small workflow_dispatch job before considering any change to the
+existing image-build workflow. A runner Pod does not automatically provide a
+Docker daemon; the image-build job needs a supported image-building setup.
+
+Common checks
+-------------
+Current cluster and controller:
+
+   kubectl config current-context
+   kubectl get pods -n arc-system
+   kubectl logs deployment/arc-gha-rs-controller -n arc-system --tail=100
+
+Scale-set resources:
+
+   helm status python-app-runner-set -n arc-runners
+   kubectl get autoscalingrunnersets,pods -n arc-runners
+   kubectl get events -n arc-runners --sort-by=.lastTimestamp
+
+If a controller Pod is not Ready, inspect its Deployment, ReplicaSet, Pod
+events, and logs. If a runner Pod is not Ready, describe that Pod and inspect
+its events. Do not repeatedly reinstall a Helm release when the real issue is
+that a required controller chart, Secret, or ServiceAccount reference is
+missing.
+
+Official references
+-------------------
+ARC scale-set installation:
+   https://docs.github.com/en/actions/tutorials/use-actions-runner-controller/get-started
+
+ARC API authentication:
+   https://docs.github.com/en/actions/how-tos/manage-runners/use-actions-runner-controller/authenticate-to-the-api
+
+Scale-set controller chart:
+   https://github.com/actions/actions-runner-controller/tree/gha-runner-scale-set-0.15.1/charts/gha-runner-scale-set-controller
+
+Scale-set chart:
+   https://github.com/actions/actions-runner-controller/tree/gha-runner-scale-set-0.15.1/charts/gha-runner-scale-set

@@ -4,15 +4,12 @@ on:
   push:
     paths:
       - src/**
-      - Dockerfile
-      - requirements.txt
-      - .github/workflows/ci.yaml
     branches:
       - main 
 
 jobs:
   docker:
-    runs-on: ubuntu-latest
+    runs-on: python-app
     steps:
       - name: Shorten commit id
         shell: bash
