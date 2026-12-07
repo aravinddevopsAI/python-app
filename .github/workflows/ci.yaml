@@ -38,6 +38,8 @@ jobs:
 
   deploy:
     needs: docker
+    permissions:
+      contents: write
     runs-on: python-app
 
     steps:
