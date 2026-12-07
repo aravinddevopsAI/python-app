@@ -18,7 +18,7 @@ Notes from building and deploying this Python app with Docker, kind, Kubernetes,
 ### Argo CD CLI missing in the ARC workflow
 
 - The deploy job failed with `argocd: command not found` because the CLI must be installed in the ARC runner environment; installing it on a developer's computer does not make it available in the runner Pod.
-- The initial install commands downloaded a file named `argocd-linux-amd64` from the Argo CD server, then tried to chmod and move a different filename. Install the pinned Linux CLI release into a runner-writable directory, add that directory to `$GITHUB_PATH`, and verify it with `argocd version --client`. The workflow pins CLI v3.6.4 to match the Argo CD server.
+- The failing install commands saved the download as `argocd-linux-amd64` but tried to chmod and move a file named `argocd`, so the step stopped before login. Keep the names consistent. The corrected workflow downloads the CLI from the in-cluster Argo CD server into `$RUNNER_TEMP`, adds that directory to `$GITHUB_PATH`, and verifies it with `argocd version --client`.
 - From inside the runner Pod, use the in-cluster Service DNS name `argocd-server.argocd` rather than `argocd.test.com`. A request to the Service returned HTTP `200`; the external hostname was not reachable from the Pod.
 
 ## Docker image and Python startup

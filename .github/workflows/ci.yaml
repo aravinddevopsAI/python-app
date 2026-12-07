@@ -33,11 +33,29 @@ jobs:
           push: true
           tags: aravindepic/python-app:${{ env.COMMIT_ID }}
 
+    outputs:
+        commit_id: ${{ env.COMMIT_ID }}
+
   deploy:
     needs: docker
     runs-on: python-app
 
     steps:
+
+      - name: chekout
+        uses: actions/checkout@v3
+
+      - name: Modify values file
+        shell: bash
+        run: |
+          echo ${{ needs.docker.outputs.commit_id }}
+          pip install yq
+          yq -Yi '.image.tag = "${{ needs.docker.outputs.commit_id }}"' charts/python-app/values.yaml
+      
+      - name: commit changes
+        uses: EndBug/add-and-commit@v9
+        with:
+          message: 'Updates values.yaml with commit ${{ needs.docker.outputs.commit_id }}'
 
       - name: Install argocd
         shell: bash

@@ -302,16 +302,17 @@ argocd.
 
 Important details from the checked-in workflow:
 
-- The deploy job installs the Argo CD CLI into its runner-writable temporary
-  directory and adds that directory to the next step's PATH. It pins CLI
-  v3.6.4 to match the Argo CD server version. Installing the CLI on a
+- The deploy job downloads the Argo CD CLI from the in-cluster Argo CD server
+  into a runner-writable temporary directory, adds that directory to the next
+  step's PATH, and checks the client version. Installing the CLI on a
   developer's Windows machine does not install it in an ephemeral ARC runner.
 - The deploy job declares needs: docker, so it waits for the image build job
   to finish before syncing the Argo CD application.
 - The Docker job tags images with a short commit SHA, while the Helm chart's
-  current image tag is v1. Running argocd app sync does not by itself change
-  the desired image tag. The chart or another deployment automation step must
-  update that tag for the newly built image to be rolled out.
+  current image tag is v1. The deploy job currently prints the build's commit
+  tag but does not update the Helm values. Running argocd app sync does not by
+  itself change the desired image tag. The chart or another GitOps automation
+  step must update that tag for the newly built image to be rolled out.
 - Store ARGOCD_USERNAME and ARGOCD_PASSWORD as repository or environment
   secrets. Do not put their values in workflow YAML or this guide.
 
