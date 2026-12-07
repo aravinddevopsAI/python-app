@@ -13,6 +13,14 @@ Notes from building and deploying this Python app with Docker, kind, Kubernetes,
 - An `argocd app sync` connection refusal to `localhost:8080` meant the CLI could not reach the Argo CD API; it did not mean the Python app was down. The UI sync did not require a CLI port-forward.
 - Do not apply `k8s/ingress.yaml` unchanged alongside the Helm deployment: that standalone manifest targets Service port `8080`, while the Helm-managed Service uses port `5000`.
 
+## Session log — 2026-12-07
+
+### Argo CD CLI missing in the ARC workflow
+
+- The deploy job failed with `argocd: command not found` because the CLI must be installed in the ARC runner environment; installing it on a developer's computer does not make it available in the runner Pod.
+- The initial install commands downloaded a file named `argocd-linux-amd64` from the Argo CD server, then tried to chmod and move a different filename. Install the pinned Linux CLI release into a runner-writable directory, add that directory to `$GITHUB_PATH`, and verify it with `argocd version --client`. The workflow pins CLI v3.6.4 to match the Argo CD server.
+- From inside the runner Pod, use the in-cluster Service DNS name `argocd-server.argocd` rather than `argocd.test.com`. A request to the Service returned HTTP `200`; the external hostname was not reachable from the Pod.
+
 ## Docker image and Python startup
 
 ### Requirements install path

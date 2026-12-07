@@ -302,8 +302,9 @@ argocd.
 
 Important details from the checked-in workflow:
 
-- The workflow invokes argocd but has no CLI installation step. The CLI must
-  already be available in the runner environment; installing it on a
+- The deploy job installs the Argo CD CLI into its runner-writable temporary
+  directory and adds that directory to the next step's PATH. It pins CLI
+  v3.6.4 to match the Argo CD server version. Installing the CLI on a
   developer's Windows machine does not install it in an ephemeral ARC runner.
 - The deploy job declares needs: docker, so it waits for the image build job
   to finish before syncing the Argo CD application.
