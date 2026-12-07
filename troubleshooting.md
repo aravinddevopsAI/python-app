@@ -2,6 +2,17 @@
 
 Notes from building and deploying this Python app with Docker, kind, Kubernetes, Helm, and GitHub.
 
+## Session log — 2026-12-05
+
+### Kubernetes app readiness and Ingress
+
+- `kubectl get deployments` without `-n python` queried the `default` namespace. The app resources were in the `python` namespace.
+- The Pod briefly reported readiness-probe connection refusals just after starting. Its logs then showed Flask listening on `0.0.0.0:5000` and repeated `GET /api/v1/healthz` responses with status `200`; the Pod was `1/1 Running` with no restarts. The initial warnings were historical startup events, not an ongoing app failure.
+- The app URL initially returned NGINX `404 Not Found`. The Pod and health endpoint were healthy, but no Ingress existed in namespace `python`. The Helm chart's Ingress was disabled by default.
+- Enabled the chart Ingress for class `nginx`, host `python-app.test.com`, and path `/` with `pathType: Prefix`. Argo CD auto-sync was disabled, so the change had to be applied with a manual sync in the Argo CD UI. After syncing, the app URL worked.
+- An `argocd app sync` connection refusal to `localhost:8080` meant the CLI could not reach the Argo CD API; it did not mean the Python app was down. The UI sync did not require a CLI port-forward.
+- Do not apply `k8s/ingress.yaml` unchanged alongside the Helm deployment: that standalone manifest targets Service port `8080`, while the Helm-managed Service uses port `5000`.
+
 ## Docker image and Python startup
 
 ### Requirements install path
@@ -38,6 +49,26 @@ The course uses the older kind port-mapping approach. Follow its matching [histo
   ```
 
   The file is `C:\Windows\System32\drivers\etc\hosts` and has no `.txt` extension. Test the app at `http://python-app.test.com/api/v1/healthz`.
+
+### NGINX 404 with a healthy Pod
+
+- If the app Pod is `Ready` and its health checks return `200`, but the app hostname returns NGINX's `404 Not Found`, the request reached the Ingress controller but no matching Ingress rule was installed.
+- Check for an Ingress in the app namespace:
+
+  ```bash
+  kubectl get ingress -n python
+  ```
+
+- For the Helm deployment, enable `ingress` in `charts/python-app/values.yaml`, use class `nginx`, host `python-app.test.com`, and path `/` with `pathType: Prefix`. The chart routes to the app Service on port `5000`.
+- Sync the `python-app` application in Argo CD after committing and pushing the chart change. If auto-sync is disabled, a healthy/synced status from before the change does not apply the new values. The Argo CD UI can sync without a CLI port-forward; a CLI connection error to `localhost:8080` only means the CLI cannot reach the Argo CD API.
+- Verify the Ingress exists and test the health endpoint:
+
+  ```bash
+  kubectl get ingress -n python -o wide
+  curl -i http://python-app.test.com/api/v1/healthz
+  ```
+
+- Do not apply `k8s/ingress.yaml` unchanged with the Helm deployment: that standalone manifest uses Service port `8080`, while the Helm-managed Service exposes port `5000`.
 
 ## Kubernetes namespace and missing Pods
 

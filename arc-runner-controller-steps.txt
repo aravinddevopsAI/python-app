@@ -6,6 +6,8 @@ This guide explains the ARC setup used for the python-app repository, what
 each component does, the Kubernetes resources and Helm charts involved, and
 the troubleshooting performed.
 
+Last updated: 2026-12-07
+
 Current approach: ARC runner scale sets
 ----------------------------------------
 The final approach uses GitHub's ARC runner scale-set mode. It is different
@@ -234,15 +236,15 @@ Expected progress is an AutoscalingRunnerSet with Phase Running, followed by
 a runner Pod becoming Ready. Then confirm that python-app appears Online in
 the repository's GitHub Settings under Actions > Runners.
 
-Status at the time this file was updated
-----------------------------------------
-The scale-set controller rollout succeeded. The controller logs showed that
-it created/reused the GitHub runner scale set and created an EphemeralRunnerSet
-with Phase Running. The runner Pod python-app-runner-njwj6 is now 1/1 Running.
-Its EphemeralRunner resource has RunnerID 2 and Phase Pending. In this ARC
-version, Pending means the runner is created and waiting for a job; this is the
-expected idle state. The repository's GitHub UI status has not been separately
-checked.
+Status reported on 2026-12-05
+-----------------------------
+At the last reported cluster check, the scale-set controller rollout had
+succeeded. The controller logs showed that it created/reused the GitHub runner
+scale set and an EphemeralRunnerSet with Phase Running. The runner Pod
+python-app-runner-njwj6 was 1/1 Running. Its EphemeralRunner resource had
+RunnerID 2 and Phase Pending. In this ARC version, Pending means the runner is
+created and waiting for a job; this is the expected idle state. The repository's
+GitHub UI status was not separately checked at that time.
 
 Step 7: Use the scale set in a workflow
 ---------------------------------------
@@ -257,6 +259,60 @@ The workflow must use the scale-set name as its runs-on value:
 Test with a small workflow_dispatch job before considering any change to the
 existing image-build workflow. A runner Pod does not automatically provide a
 Docker daemon; the image-build job needs a supported image-building setup.
+
+Lessons confirmed on 2026-12-05
+-------------------------------
+The workflow's runs-on value selects which runner receives the job:
+
+  runs-on: ubuntu-latest
+    Uses a GitHub-hosted Ubuntu runner. This is correct when the job should
+    run on GitHub-hosted infrastructure.
+
+  runs-on: python-app
+    Selects this ARC scale set, whose configured name is python-app.
+
+The app's Kubernetes Ingress and the ARC runner scale set are separate
+resources. A healthy app Pod or a working app URL does not verify that a
+GitHub Actions job used the ARC runner. Confirm runner selection by running a
+small test workflow and checking the job's runner details in GitHub Actions.
+
+GitHub Actions deployment using Argo CD CLI - 2026-12-07
+--------------------------------------------------------
+The checked-in .github/workflows/ci.yaml configures a CI/CD workflow that
+triggers on pushes to main when files under src/ change. It has two jobs:
+
+  docker
+    Runs on ubuntu-latest, authenticates to Docker Hub using GitHub Actions
+    secrets, and builds and pushes aravindepic/python-app with a short commit
+    SHA tag.
+
+  deploy
+    Runs on the ARC scale set named python-app. It logs in to the in-cluster
+    Argo CD Service using argocd-server.argocd, with ARGOCD_USERNAME and
+    ARGOCD_PASSWORD GitHub Actions secrets, then runs argocd app sync
+    python-app.
+
+From inside the runner Pod, use the Kubernetes Service DNS name rather than
+the host-side Ingress hostname argocd.test.com. A request to
+https://argocd.test.com failed to connect, while requests to both
+https://argocd-server.argocd/ and its full DNS name
+https://argocd-server.argocd.svc.cluster.local/ returned HTTP 200. The short
+name resolves within the cluster to the argocd-server Service in namespace
+argocd.
+
+Important details from the checked-in workflow:
+
+- The workflow invokes argocd but has no CLI installation step. The CLI must
+  already be available in the runner environment; installing it on a
+  developer's Windows machine does not install it in an ephemeral ARC runner.
+- The deploy job declares needs: docker, so it waits for the image build job
+  to finish before syncing the Argo CD application.
+- The Docker job tags images with a short commit SHA, while the Helm chart's
+  current image tag is v1. Running argocd app sync does not by itself change
+  the desired image tag. The chart or another deployment automation step must
+  update that tag for the newly built image to be rolled out.
+- Store ARGOCD_USERNAME and ARGOCD_PASSWORD as repository or environment
+  secrets. Do not put their values in workflow YAML or this guide.
 
 Common checks
 -------------

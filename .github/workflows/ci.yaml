@@ -9,7 +9,6 @@ on:
 
 jobs:
   docker:
-    # runs-on: python-app
     runs-on: ubuntu-latest
     steps:
       - name: Shorten commit id
@@ -33,3 +32,19 @@ jobs:
         with:
           push: true
           tags: aravindepic/python-app:${{ env.COMMIT_ID }}
+
+  deploy:
+    needs: docker
+    runs-on: python-app
+
+    steps:
+
+      - name: Argocd app sync 
+        shell: bash
+        run: |
+          argocd login argocd-server.argocd \
+           --insecure \
+           --grpc-web \
+           --username  ${{ secrets.ARGOCD_USERNAME }}  \
+           --password  ${{ secrets.ARGOCD_PASSWORD }}
+          argocd app sync python-app
